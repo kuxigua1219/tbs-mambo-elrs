@@ -45,6 +45,79 @@ iscc mambo_flasher/installer.iss                                           # 使
 - **onefile（可选）**：只有一个 exe，但每次启动要解压到系统 TEMP；若临时目录被清理工具、杀毒软件或权限限制卡住，会报 `Could not create temporary directory!` 无法启动。
 - 打包后日志在 exe 同级 `logs\`，全片备份默认在 exe 同级 `backups\`。
 
+## 使用教程
+
+### 1. 启动与固件选择
+
+- 安装版：安装后从开始菜单或桌面启动；便携版：完整解压 ZIP 后双击 `MamboFlasher.exe`。
+- 顶部「内置固件」下拉框选择 `Mambo_FTX1.3.0_ELRS3.5.6_S8.bin`；也可点「选择固件…」手动选择。
+- 「选择固件…」默认打开程序同级 `firmware\` 文件夹。新增固件后放入该目录，点「刷新列表」。
+
+### 2. 刷写前备份
+
+- ST-Link 页点「全片备份」，保存 1 MiB `.bin` 与 SHA256 文件。
+- 遥控器 USB 选 USB Storage，另行备份 SD 卡 `RADIO\`、`MODELS\`、`CROSSFIRE\EEPROM.bin`。全片备份不包含这些 SD 设置。
+
+### 3. ST-Link 刷写
+
+1. 遥控器插 USB 选 **Agent HID**，保持开机。
+2. 接三线 SWD：`GND/SWDIO/SWCLK`，不要另接 3.3 V。
+3. 选择主控整包，地址自动为 `0x0800C000`。
+4. 保持回读校验；默认「保留现有 ELRS 配置（不覆盖 S9）」可在已有配置时跳过 S9。
+5. 点「开始刷写」，勾选风险确认，等待写入与校验。
+6. 完成后默认保持 `-Halt`，不要热复位；拔 USB、断电后冷重启。
+
+### 4. USB HID 刷写
+
+- 仅选择主控整包或合法主控 payload，不支持 ELRS 单扇区和 1 MiB 整片刷写。
+- 保持起始偏移 `0xC000` 和默认长度；点「开始刷写」，等待数据传输和校验。
+- USB 页的备份状态与 ST-Link 页关联，只用于可选回读比对/失败回退。
+
+### 5. WiFi 配置、无线刷写与切换
+
+1. ELRS 菜单进入 **WiFi Update**，电脑连接 Mambo WiFi。
+2. 工具 WiFi 页使用 `ws://192.168.4.1/ws`，点「连接并握手」。
+3. 修改参数后点「保存配置到遥控器」。
+4. 无线刷写只接受 S8/S11 ELRS 固件，不触碰原厂 Bootloader、FreedomTX 和 Tracer。
+5. 可点「重启回 ELRS」或「重启切回原厂 TBS」。
+
+## ELRS 与 TBS 如何切换
+
+### ELRS → TBS
+
+**方法一：ELRS 菜单（推荐）**
+
+1. 打开 ELRS 菜单，找到 `Reboot->TBS`。
+2. 确认 AUX1/CH5 未解锁；若显示 `Disarm first`，先将 CH5 解锁开关打到未解锁位置。
+3. 执行 `Reboot->TBS`，等待重启进入原厂 FreedomTX / TBS Tracer。
+
+**方法二：WiFi 或工具**
+
+- WiFi 页面点「重启切回原厂 TBS Tracer」。
+- Mambo Flasher WiFi 页点「重启切回原厂 TBS」并确认。
+
+### TBS → ELRS
+
+正常关机后重新开机，按双系统开机选择方式进入 ELRS（S8/S11）。如果仍进入 TBS，检查是否执行了 ELRS 启动选择，以及当前是否已经刷入包含 ELRS 的双系统主控包；整片恢复原厂镜像后不会自动出现 ELRS。
+
+### 切换不是刷写
+
+ELRS 与 TBS 是共存启动目标，切换不需要重新刷写；切换也不应清空 SD 卡模型和设置。若出现 `Bad radio data`，应恢复 SD 卡设置备份，而不是只恢复 1 MiB 固件。
+
+## 恢复
+
+- **固件**：ST-Link 页选择 1 MiB 全片备份 →「整片恢复」→ 校验 → 彻底断电冷重启。
+- **设置/模型**：USB Storage 模式下恢复 `RADIO\`、`MODELS\`、`CROSSFIRE\EEPROM.bin`，安全弹出后冷重启。
+
+## 故障排查
+
+- `No target connected`：先插 USB 选 Agent HID，再查三线 SWD 并重新扫描。
+- ST-Link 完成后不要直接热复位，按提示冷重启。
+- 高频头不显示：拔 USB 冷重启，并检查模型 Internal RF 是否开启。
+- ELRS 没有 WiFi：先在 ELRS 菜单进入 WiFi Update。
+
+---
+
 ## 界面
 
 - 默认中文，可切换 English（右上角）；黑白配色、圆角控件（CustomTkinter），整页支持鼠标滚轮上下滚动，窗口四边可自由拖拽缩放。
