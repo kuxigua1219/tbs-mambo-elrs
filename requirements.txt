@@ -1,0 +1,5 @@
+customtkinter>=5.2.0
+hidapi>=0.14.0
+# Optional (for building Windows EXE / ELF .ramfunc audit):
+# pyinstaller>=6.0.0
+# capstone>=5.0.0

@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TBS Mambo ELRS 3.5.6 — WiFi 配置与无线升级工具（方案 A / 零改原厂 WiFi）</title>
+<style>
+  :root {
+    --bg: #0f141c; --card: #18202c; --border: #2a3648;
+    --text: #e6edf5; --muted: #93a4ba; --accent: #38bdf8;
+    --ok: #22c55e; --warn: #f59e0b; --err: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 18px; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: var(--bg); color: var(--text); line-height: 1.5;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; display: grid; gap: 16px; }
+  h1 { margin: 0; font-size: 20px; color: #fff; }
+  .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 16px;
+  }
+  .card h2 { margin: 0 0 12px; font-size: 15px; color: var(--accent); }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  input[type="text"], select {
+    width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
+    background: #0c1118; color: var(--text); font-size: 14px;
+  }
+  button {
+    padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border);
+    background: #233044; color: #fff; font-size: 13px; cursor: pointer; font-weight: 600;
+  }
+  button:hover:not(:disabled) { background: #2e405b; }
+  button.primary { background: #0284c7; border-color: #0369a1; }
+  button.primary:hover:not(:disabled) { background: #0369a1; }
+  button.danger { background: #991b1b; border-color: #7f1d1d; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .pill {
+    display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    background: #1f2937; color: var(--muted);
+  }
+  .pill.ok { background: rgba(34,197,94,.18); color: var(--ok); }
+  .pill.warn { background: rgba(245,158,11,.18); color: var(--warn); }
+  .pill.err { background: rgba(239,68,68,.18); color: var(--err); }
+  .progress {
+    width: 100%; height: 12px; background: #0c1118; border-radius: 999px;
+    overflow: hidden; border: 1px solid var(--border); margin: 10px 0 6px;
+  }
+  .bar { height: 100%; width: 0%; background: linear-gradient(90deg, #0284c7, #22c55e); transition: width 0.12s; }
+  pre {
+    margin: 0; padding: 10px; background: #0a0e14; border: 1px solid var(--border);
+    border-radius: 8px; font-size: 12px; max-height: 240px; overflow: auto;
+    color: #cbd5e1; font-family: Consolas, ui-monospace, monospace; white-space: pre-wrap;
+  }
+  .kv { font-family: Consolas, monospace; font-size: 13px; color: #e2e8f0; }
+  .tip { font-size: 12px; color: var(--muted); margin-top: 6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>TBS Mambo 内置 ELRS 3.5.6 — WiFi 配置与无线升级工具</h1>
+    <div class="sub">方案 A：零修改原厂 Mambo WiFi（ESP-12S <code>ota_0</code>），直接通过原厂 WebSocket <code>/ws</code> ↔ STM32 <code>UART4 (500k)</code> 升级 ELRS 固件扇区（Sector 11 <code>0x080E0000</code> / Sector 8 <code>0x08080000</code>）。</div>
+  </div>
+
+  <div class="card">
+    <h2>1. 连接原厂 Mambo WiFi</h2>
+    <div class="row">
+      <div style="flex:1; min-width:240px;">
+        <label>Mambo WiFi WebSocket 地址（热点模式默认 192.168.4.1；若已连家用路由请改为遥控器 IP）</label>
+        <input id="wsUrl" type="text" value="ws://192.168.4.1/ws">
+      </div>
+      <div style="width:150px;">
+        <label>CRSF 传输通道</label>
+        <select id="txMode">
+          <option value="auto" selected>自动探测 (0x7C→0x32)</option>
+          <option value="msp">仅 MSP (0x7C/0x7B)</option>
+          <option value="cmd">仅 CMD (0x32/0x32)</option>
+        </select>
+      </div>
+    </div>
+    <div class="row">
+      <button id="btnConnect" class="primary">连接并握手</button>
+      <button id="btnPing" disabled>重新读取状态</button>
+      <button id="btnDisconnect" disabled>断开</button>
+      <span id="connPill" class="pill">未连接</span>
+      <span id="protoPill" class="pill">通道: -</span>
+    </div>
+    <div id="devInfo" class="kv">设备信息：尚未连接（请先在遥控器 ELRS 菜单点击「WiFi Update」，再连上 Mambo WiFi 热点）</div>
+  </div>
+
+  <div class="card">
+    <h2>2. 无线修改 ELRS 参数与对频短语（写入 Sector 9）</h2>
+    <div class="grid2">
+      <div>
+        <label>回传包率 (Packet Rate)</label>
+        <select id="cfgRate">
+          <option value="9">50Hz</option>
+          <option value="8">100Hz Full</option>
+          <option value="7">150Hz</option>
+          <option value="6" selected>250Hz</option>
+          <option value="5">333Hz Full</option>
+          <option value="4">500Hz</option>
+          <option value="3">D250</option>
+          <option value="2">D500</option>
+          <option value="1">F500</option>
+          <option value="0">F1000</option>
+        </select>
+      </div>
+      <div>
+        <label>遥测比例 (Telem Ratio)</label>
+        <select id="cfgTlm">
+          <option value="0">Std</option>
+          <option value="1">Off</option>
+          <option value="2">1:128</option>
+          <option value="3">1:64</option>
+          <option value="4">1:32</option>
+          <option value="5">1:16</option>
+          <option value="6">1:8</option>
+          <option value="7">1:4</option>
+          <option value="8">1:2</option>
+          <option value="9">Race</option>
+        </select>
+      </div>
+      <div>
+        <label>开关模式 (Switch Mode，随包率自动过滤)</label>
+        <select id="cfgSw">
+          <option value="0">Wide</option>
+          <option value="1">Hybrid</option>
+        </select>
+      </div>
+      <div>
+        <label>最大功率 (TX Power)</label>
+        <select id="cfgPwr">
+          <option value="0">10 mW (-18 dBm)</option>
+          <option value="1" selected>25 mW (-18 dBm 原厂下限)</option>
+          <option value="2">50 mW (-17 dBm)</option>
+          <option value="3">100 mW (-16 dBm)</option>
+          <option value="4">250 mW (-15 dBm)</option>
+          <option value="5">500 mW (-13 dBm 原厂标定)</option>
+          <option value="6">1000 mW / 1W (+1 dBm 原厂上限)</option>
+        </select>
+      </div>
+      <div>
+        <label>动态功率 (Dynamic Power，无风扇强烈建议开启)</label>
+        <select id="cfgDyn">
+          <option value="0">Off (固定功率)</option>
+          <option value="1">Dyn (未解锁回落 25mW，解锁按 SNR/RSSI 自动升降)</option>
+        </select>
+      </div>
+      <div>
+        <label>发射天线 (TX Antenna，控制 PE15)</label>
+        <select id="cfgAnt">
+          <option value="0">Internal (内置折叠天线)</option>
+          <option value="1">External (外置 U.FL 接口)</option>
+        </select>
+      </div>
+      <div>
+        <label>模型匹配 (Model Match)</label>
+        <select id="cfgMm">
+          <option value="0">Off</option>
+          <option value="1">On</option>
+        </select>
+      </div>
+      <div>
+        <label>对频短语 (Binding Phrase，留空则保持原 UID)</label>
+        <input id="cfgPhrase" type="text" maxlength="31" placeholder="输入对频短语（最多 31 字符）">
+      </div>
+    </div>
+    <div class="row" style="margin-top:12px;">
+      <button id="btnSaveCfg" class="primary" disabled>保存配置到遥控器</button>
+      <button id="btnClearPhrase" disabled>清空短语恢复硬件 UID</button>
+      <button id="btnRebootElrs" disabled>重启回 ELRS 模式</button>
+      <button id="btnRebootTbs" class="danger" disabled>重启切回原厂 TBS Tracer</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>3. 无线升级 STM32 ELRS 固件（仅擦写 ELRS 扇区，绝对安全）</h2>
+    <div class="row">
+      <input id="fwFile" type="file" accept=".bin">
+      <button id="btnFlash" class="primary" disabled>开始无线升级</button>
+    </div>
+    <div id="fwMeta" class="kv">未选择固件文件（请选择 <code>mambo_elrs_s11.bin</code> 或 <code>mambo_elrs_s8.bin</code>，最大 128 KB）</div>
+    <div class="progress"><div id="progBar" class="bar"></div></div>
+    <div id="progText" class="tip">升级前自动校验固件头（SP=0x20020000、Entry=0x080E0021/0x08080021、Magic="ELRS"）与全片 CRC32；仅擦写当前 ELRS 固件扇区（S11 或 S8），绝不触碰原厂 Bootloader / FreedomTX / Tracer。</div>
+  </div>
+
+  <div class="card">
+    <h2>4. 通信诊断日志（含原始 CRSF 十六进制帧）</h2>
+    <div class="row">
+      <button id="btnClearLog">清空日志</button>
+      <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;">
+        <input id="chkVerbose" type="checkbox"> 显示所有原始 RX 帧
+      </label>
+    </div>
+    <pre id="logBox"></pre>
+  </div>
+</div>
+
+<script>
+(() => {
+  const CRSF_SYNC       = 0xC8;
+  const CRSF_ADDR_TX    = 0xEE;
+  const CRSF_ADDR_HOST  = 0xEA;
+  const CRSF_TYPE_PING  = 0x28;
+  const CRSF_TYPE_INFO  = 0x29;
+  const CRSF_TYPE_CMD   = 0x32;
+  const CRSF_TYPE_MSPR  = 0x7B;
+  const CRSF_TYPE_MSPW  = 0x7C;
+  const OTA_CRSF_MAGIC  = 0xE5;
+
+  const CMD_PING        = 0x01;
+  const CMD_SET_CFG     = 0x02;
+  const CMD_OTA_BEGIN   = 0x10;
+  const CMD_OTA_CHUNK   = 0x11;
+  const CMD_OTA_FINISH  = 0x12;
+  const CMD_REBOOT_TBS  = 0x20;
+  const CMD_REBOOT_ELRS = 0x21;
+  const RSP_ACK         = 0x80;
+  const RSP_NACK        = 0x81;
+
+  const $ = id => document.getElementById(id);
+  let ws = null;
+  let activeType = CRSF_TYPE_MSPW; // 0x7C or 0x32
+  let rxStream = [];
+  let pendingWaiter = null;
+  let fwBytes = null;
+  let fwCrc32 = 0;
+  let busy = false;
+
+  function log(msg) {
+    const ts = new Date().toLocaleTimeString();
+    const box = $("logBox");
+    box.textContent += `[${ts}] ${msg}\n`;
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function hex(arr) {
+    return Array.from(arr, b => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
+  }
+
+  function crsfCrc8(bytes) {
+    let crc = 0;
+    for (let i = 0; i < bytes.length; i++) {
+      crc ^= bytes[i];
+      for (let b = 0; b < 8; b++) {
+        crc = (crc & 0x80) ? (((crc << 1) ^ 0xD5) & 0xFF) : ((crc << 1) & 0xFF);
+      }
+    }
+    return crc;
+  }
+
+  function crc32(bytes) {
+    let crc = 0xFFFFFFFF >>> 0;
+    for (let i = 0; i < bytes.length; i++) {
+      crc = (crc ^ bytes[i]) >>> 0;
+      for (let b = 0; b < 8; b++) {
+        crc = (crc & 1) ? (((crc >>> 1) ^ 0xEDB88320) >>> 0) : (crc >>> 1);
+      }
+    }
+    return (~crc) >>> 0;
+  }
+
+  function syncSwitchModeOptions(rateIdx, preferSw = null) {
+    const isFull = (rateIdx === 5 || rateIdx === 8); // 333Hz Full / 100Hz Full (OTA8)
+    const sel = $("cfgSw");
+    const cur = (preferSw !== null) ? Number(preferSw) : parseInt(sel.value || "0", 10);
+    sel.innerHTML = isFull
+      ? '<option value="0">8ch (FullRes)</option><option value="1">16ch/2 (FullRes)</option><option value="2">12ch (FullRes)</option>'
+      : '<option value="0">Wide</option><option value="1">Hybrid</option>';
+    const maxSw = isFull ? 2 : 1;
+    sel.value = String(cur <= maxSw ? cur : 0);
+  }
+  $("cfgRate").onchange = () => syncSwitchModeOptions(parseInt($("cfgRate").value, 10));
+
+  function setConnState(cls, text) {
+    const p = $("connPill");
+    p.className = "pill " + cls;
+    p.textContent = text;
+    const connected = (ws && ws.readyState === WebSocket.OPEN);
+    $("btnPing").disabled = !connected || busy;
+    $("btnDisconnect").disabled = !connected || busy;
+    $("btnSaveCfg").disabled = !connected || busy;
+    $("btnClearPhrase").disabled = !connected || busy;
+    $("btnRebootElrs").disabled = !connected || busy;
+    $("btnRebootTbs").disabled = !connected || busy;
+    $("btnFlash").disabled = !connected || !fwBytes || busy;
+  }
+
+  function buildCrsfPing(dest = CRSF_ADDR_TX) {
+    const body = [CRSF_TYPE_PING, dest, CRSF_ADDR_HOST];
+    const crc = crsfCrc8(body);
+    return new Uint8Array([CRSF_SYNC, body.length + 1, ...body, crc]);
+  }
+
+  function buildOtaFrame(frameType, cmd, payload) {
+    const pay = payload ? Array.from(payload) : [];
+    const body = [frameType, CRSF_ADDR_TX, CRSF_ADDR_HOST, OTA_CRSF_MAGIC, cmd, ...pay];
+    const crc = crsfCrc8(body);
+    return new Uint8Array([CRSF_SYNC, body.length + 1, ...body, crc]);
+  }
+
+  function onCrsfFrame(frame) {
+    // frame = [sync, len, type, ...]
+    const type = frame[2];
+    const dest = frame[3];
+    const orig = frame[4];
+    if ($("chkVerbose").checked) {
+      log(`RX CRSF type=0x${type.toString(16)} dest=0x${dest.toString(16)} orig=0x${orig.toString(16)} len=${frame.length} [${hex(frame)}]`);
+    }
+
+    if (type === CRSF_TYPE_INFO && orig === CRSF_ADDR_TX) {
+      let nameEnd = 5;
+      while (nameEnd < frame.length - 1 && frame[nameEnd] !== 0) nameEnd++;
+      const name = new TextDecoder().decode(frame.slice(5, nameEnd));
+      log(`收到 CRSF 0x29 Device Info: "${name}" (WS ↔ UART4 通道正常！)`);
+      if (pendingWaiter && pendingWaiter.kind === "info") {
+        const w = pendingWaiter; pendingWaiter = null; clearTimeout(w.timer); w.resolve(name);
+      }
+      return;
+    }
+
+    if ((type === CRSF_TYPE_MSPR || type === CRSF_TYPE_CMD) && orig === CRSF_ADDR_TX && frame.length >= 8 && frame[5] === OTA_CRSF_MAGIC) {
+      const status = frame[6];
+      const payload = frame.slice(7, frame.length - 1);
+      if (pendingWaiter && pendingWaiter.kind === "ota") {
+        const w = pendingWaiter; pendingWaiter = null; clearTimeout(w.timer);
+        w.resolve({ type, status, payload });
+      }
+    }
+  }
+
+  function feedBytes(u8) {
+    for (let i = 0; i < u8.length; i++) rxStream.push(u8[i]);
+    while (rxStream.length >= 4) {
+      const s = rxStream[0];
+      if (s !== 0xC8 && s !== 0xEE && s !== 0xEA && s !== 0xEC) {
+        rxStream.shift();
+        continue;
+      }
+      const flen = rxStream[1];
+      if (flen < 2 || flen > 62) {
+        rxStream.shift();
+        continue;
+      }
+      if (rxStream.length < flen + 2) break;
+      const cand = new Uint8Array(rxStream.slice(0, flen + 2));
+      const calc = crsfCrc8(cand.slice(2, flen + 1));
+      if (calc === cand[flen + 1]) {
+        rxStream.splice(0, flen + 2);
+        onCrsfFrame(cand);
+      } else {
+        rxStream.shift();
+      }
+    }
+    if (rxStream.length > 512) rxStream.splice(0, rxStream.length - 128);
+  }
+
+  function sendAndWaitOta(cmd, payload, timeoutMs = 1500, forceType = null) {
+    return new Promise((resolve, reject) => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return reject(new Error("WebSocket 未连接"));
+      const ftype = forceType || activeType;
+      const pkt = buildOtaFrame(ftype, cmd, payload);
+      const timer = setTimeout(() => {
+        if (pendingWaiter) pendingWaiter = null;
+        reject(new Error(`命令 0x${cmd.toString(16)} 超时 (${timeoutMs} ms)`));
+      }, timeoutMs);
+      pendingWaiter = { kind: "ota", timer, resolve, reject };
+      ws.send(pkt);
+    });
+  }
+
+  function sendAndWaitDevicePing(dest = 0x00, timeoutMs = 900) {
+    return new Promise((resolve, reject) => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return reject(new Error("WebSocket 未连接"));
+      const pkt = buildCrsfPing(dest);
+      const timer = setTimeout(() => {
+        if (pendingWaiter) pendingWaiter = null;
+        reject(new Error(`CRSF 0x28 Ping (dest=0x${dest.toString(16)}) 无回复`));
+      }, timeoutMs);
+      pendingWaiter = { kind: "info", timer, resolve, reject };
+      ws.send(pkt);
+    });
+  }
+
+  function applyPingPayload(pay) {
+    if (pay.length < 48 || pay[0] !== CMD_PING) return;
+    const ver = `${pay[1]}.${pay[2]}.${pay[3]}`;
+    const uid = hex(pay.slice(4, 10));
+    const rate = pay[10], tlm = pay[11], sw = pay[12], pwr = pay[13], maxKb = pay[14], flags = pay[15];
+    const inRecovery = (flags & 0x80) !== 0;
+    if (inRecovery) {
+      $("devInfo").textContent =
+        `⚠️ STM32 处于 SRAM OTA 恢复模式（v${ver}，最大 ${maxKb} KB）：请直接选择 mambo_elrs_s11.bin 或 mambo_elrs_s8.bin 重新点击「开始无线升级」，或点「重启切回原厂 TBS Tracer」`;
+      log("⚠️ 检测到 STM32 处于 OTA 恢复模式，可直接重新开始无线刷写！");
+      return;
+    }
+    const hasPhrase = (flags & 1) !== 0;
+    const dynPwr = (flags & 2) !== 0 ? 1 : 0;
+    const modelMatch = (flags & 4) !== 0 ? 1 : 0;
+    const txAnt = (flags & 8) !== 0 ? 1 : 0;
+    let pEnd = 16;
+    while (pEnd < 48 && pay[pEnd] !== 0) pEnd++;
+    const phrase = new TextDecoder().decode(pay.slice(16, pEnd));
+
+    $("cfgRate").value = String(rate);
+    $("cfgTlm").value = String(tlm);
+    syncSwitchModeOptions(rate, sw);
+    $("cfgPwr").value = String(pwr);
+    $("cfgDyn").value = String(dynPwr);
+    $("cfgMm").value = String(modelMatch);
+    $("cfgAnt").value = String(txAnt);
+    $("cfgPhrase").value = hasPhrase ? phrase : "";
+    $("devInfo").textContent =
+      `已连接 Mambo ELRS v${ver} | UID: ${uid} | 天线: ${txAnt ? "外置" : "内置"} | 动态功率: ${dynPwr ? "Dyn" : "Off"} | 模型匹配: ${modelMatch ? "On" : "Off"}${hasPhrase ? " | 短语: " + phrase : " | 默认硬件 UID"}`;
+  }
+
+  async function probeAndSync() {
+    const mode = $("txMode").value;
+    let infoOk = false;
+    for (const dest of [0x00, CRSF_ADDR_TX]) {
+      try {
+        const name = await sendAndWaitDevicePing(dest, 900);
+        log(`基础链路校验成功 (dest=0x${dest.toString(16)}): ${name}`);
+        infoOk = true;
+        break;
+      } catch (e) {
+        log(`提示: ${e.message}`);
+      }
+    }
+    if (!infoOk) log("继续尝试直接 OTA 握手...");
+
+    const candidates = mode === "msp" ? [CRSF_TYPE_MSPW]
+                     : mode === "cmd" ? [CRSF_TYPE_CMD]
+                     : [CRSF_TYPE_MSPW, CRSF_TYPE_CMD];
+
+    for (const ft of candidates) {
+      try {
+        log(`尝试通过 CRSF 0x${ft.toString(16).toUpperCase()} 探测 ELRS OTA...`);
+        const rsp = await sendAndWaitOta(CMD_PING, null, 1200, ft);
+        if (rsp.status === RSP_ACK) {
+          activeType = ft;
+          $("protoPill").className = "pill ok";
+          $("protoPill").textContent = `通道: CRSF 0x${ft.toString(16).toUpperCase()}`;
+          applyPingPayload(rsp.payload);
+          log("ELRS OTA 握手成功，配置已同步！");
+          setConnState("ok", "已连接");
+          return true;
+        }
+      } catch (e) {
+        log(`0x${ft.toString(16).toUpperCase()} 未响应: ${e.message}`);
+      }
+    }
+    $("protoPill").className = "pill err";
+    $("protoPill").textContent = "通道: 握手失败";
+    log("❌ 无法通过 /ws 与 STM32 UART4 握手。请勾选「显示所有原始 RX 帧」查看原厂 Mambo WiFi 返回内容，并确认遥控器已进入 ELRS -> WiFi Update。");
+    setConnState("warn", "WS 已连但未握手");
+    return false;
+  }
+
+  $("btnConnect").onclick = () => {
+    if (ws) { try { ws.close(); } catch {} ws = null; }
+    rxStream = [];
+    const url = $("wsUrl").value.trim();
+    log(`正在连接 ${url} ...`);
+    setConnState("warn", "连接中...");
+    try {
+      ws = new WebSocket(url);
+      ws.binaryType = "arraybuffer";
+    } catch (e) {
+      log("创建 WebSocket 失败: " + e.message);
+      setConnState("err", "连接失败");
+      return;
+    }
+    ws.onopen = async () => {
+      log("WebSocket 已打开！");
+      setConnState("warn", "握手中...");
+      await probeAndSync();
+    };
+    ws.onmessage = ev => {
+      if (ev.data instanceof ArrayBuffer) {
+        feedBytes(new Uint8Array(ev.data));
+      } else if (typeof ev.data === "string") {
+        log(`收到文本 WS 消息: ${ev.data}`);
+      }
+    };
+    ws.onerror = () => log("WebSocket 发生错误（请确认已连上 Mambo WiFi 热点且 IP 正确）");
+    ws.onclose = () => {
+      log("WebSocket 已断开");
+      if (pendingWaiter) { clearTimeout(pendingWaiter.timer); pendingWaiter.reject(new Error("连接已关闭")); pendingWaiter = null; }
+      ws = null;
+      setConnState("", "未连接");
+    };
+  };
+
+  $("btnDisconnect").onclick = () => { if (ws) ws.close(); };
+  $("btnPing").onclick = () => probeAndSync();
+  $("btnClearLog").onclick = () => { $("logBox").textContent = ""; };
+
+  async function saveConfigToRadio(clearPhrase = false) {
+    try {
+      busy = true; setConnState("ok", "保存中...");
+      const phraseStr = clearPhrase ? "" : $("cfgPhrase").value.trim();
+      const phraseBytes = new TextEncoder().encode(phraseStr).slice(0, 31);
+      const sw = parseInt($("cfgSw").value, 10) & 0x03;
+      const mm = parseInt($("cfgMm").value, 10) ? 0x20 : 0x00;
+      const ant = parseInt($("cfgAnt").value, 10) ? 0x80 : 0x00;
+      const pwr = parseInt($("cfgPwr").value, 10) & 0x0F;
+      const dyn = parseInt($("cfgDyn").value, 10) ? 0x40 : 0x00;
+      const pay = new Uint8Array(5 + (clearPhrase ? 0 : phraseBytes.length));
+      pay[0] = parseInt($("cfgRate").value, 10);
+      pay[1] = parseInt($("cfgTlm").value, 10);
+      pay[2] = sw | 0x10 | mm | 0x40 | ant;
+      pay[3] = pwr | 0x80 | dyn;
+      pay[4] = clearPhrase ? 0xFF : phraseBytes.length;
+      if (!clearPhrase) pay.set(phraseBytes, 5);
+
+      const rsp = await sendAndWaitOta(CMD_SET_CFG, pay, 2500);
+      if (rsp.status === RSP_ACK) {
+        log(`✅ 配置已保存到 Sector 9！${clearPhrase ? "（已清空短语恢复硬件 UID）" : ""}新 UID: ${hex(rsp.payload.slice(2, 8))}`);
+        await probeAndSync();
+      } else {
+        log(`❌ 保存失败 (NACK code=${rsp.payload[1]})`);
+      }
+    } catch (e) {
+      log(`❌ 保存异常: ${e.message}`);
+    } finally {
+      busy = false; setConnState("ok", "已连接");
+    }
+  }
+
+  $("btnSaveCfg").onclick = () => saveConfigToRadio(false);
+  $("btnClearPhrase").onclick = () => {
+    if (confirm("确认清空自定义对频短语，恢复为 STM32 默认硬件 UID？")) {
+      saveConfigToRadio(true);
+    }
+  };
+
+  $("btnRebootElrs").onclick = async () => {
+    try {
+      await sendAndWaitOta(CMD_REBOOT_ELRS, null, 1500);
+      log("已发送重启回 ELRS 指令，遥控器即将重启。");
+    } catch (e) { log("重启指令结果: " + e.message); }
+  };
+
+  $("btnRebootTbs").onclick = async () => {
+    if (!confirm("确认切回原厂 TBS Tracer 模式？")) return;
+    try {
+      await sendAndWaitOta(CMD_REBOOT_TBS, null, 1500);
+      log("已发送切回原厂 TBS Tracer 指令，遥控器即将重启。");
+    } catch (e) { log("重启指令结果: " + e.message); }
+  };
+
+  $("fwFile").onchange = async ev => {
+    const f = ev.target.files[0];
+    fwBytes = null;
+    if (!f) return;
+    const buf = new Uint8Array(await f.arrayBuffer());
+    if (buf.length < 64 || buf.length > 131072) {
+      $("fwMeta").textContent = `❌ 固件大小非法 (${buf.length} B，必须为 64 B ~ 128 KB)`;
+      setConnState(ws ? "ok" : "", ws ? "已连接" : "未连接");
+      return;
+    }
+    const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    const sp = dv.getUint32(0, true);
+    const entry = dv.getUint32(4, true);
+    const magic = dv.getUint32(8, true);
+    if (sp !== 0x20020000 || (entry !== 0x080E0021 && entry !== 0x08080021) || magic !== 0x53524C45) {
+      $("fwMeta").textContent = `❌ 固件头校验失败！SP=0x${sp.toString(16)} Entry=0x${entry.toString(16)} Magic=0x${magic.toString(16)}（拒绝刷入非 Mambo ELRS 固件）`;
+      setConnState(ws ? "ok" : "", ws ? "已连接" : "未连接");
+      return;
+    }
+    fwBytes = buf;
+    fwCrc32 = crc32(buf);
+    $("fwMeta").textContent = `✅ 固件校验通过：${f.name} | 大小: ${buf.length} B | CRC32: 0x${fwCrc32.toString(16).toUpperCase().padStart(8, "0")}`;
+    log(`已加载合法固件 ${f.name} (${buf.length} B, CRC32=0x${fwCrc32.toString(16).toUpperCase()})`);
+    setConnState(ws && ws.readyState === WebSocket.OPEN ? "ok" : "", ws && ws.readyState === WebSocket.OPEN ? "已连接" : "未连接");
+  };
+
+  $("btnFlash").onclick = async () => {
+    if (!fwBytes || busy) return;
+    if (!confirm(`即将通过 WiFi 升级 STM32 ELRS 固件扇区（${fwBytes.length} 字节）。升级过程约 5~10 秒，期间请勿关机或断电，确认继续？`)) return;
+    busy = true;
+    setConnState("warn", "升级中...");
+    $("progBar").style.width = "0%";
+    const tStart = performance.now();
+
+    try {
+      const beginPay = new Uint8Array(12);
+      const bdv = new DataView(beginPay.buffer);
+      bdv.setUint32(0, 0x53524C45, true); // "ELRS"
+      bdv.setUint32(4, fwBytes.length, true);
+      bdv.setUint32(8, fwCrc32, true);
+
+      log(`1/3 发送 OTA_BEGIN (${fwBytes.length} B)...`);
+      const rBeg = await sendAndWaitOta(CMD_OTA_BEGIN, beginPay, 3000);
+      if (rBeg.status !== RSP_ACK) throw new Error(`OTA_BEGIN 被拒绝 (code=${rBeg.payload[1]})`);
+
+      const CHUNK = 48; // 4-byte aligned, fits cleanly inside single 60-byte CRSF frame
+      log(`2/3 开始分片传输（每片 ${CHUNK} B，首片将触发 ELRS 固件扇区擦除约 1.5 秒）...`);
+      for (let off = 0; off < fwBytes.length; off += CHUNK) {
+        const end = Math.min(off + CHUNK, fwBytes.length);
+        const pay = new Uint8Array(4 + (end - off));
+        new DataView(pay.buffer).setUint32(0, off, true);
+        pay.set(fwBytes.subarray(off, end), 4);
+
+        let acked = false;
+        for (let attempt = 1; attempt <= 5; attempt++) {
+          try {
+            const rsp = await sendAndWaitOta(CMD_OTA_CHUNK, pay, off === 0 ? 6000 : 1800);
+            if (rsp.status === RSP_ACK && rsp.payload.length >= 5 && rsp.payload[0] === CMD_OTA_CHUNK) {
+              const ackOff = new DataView(rsp.payload.buffer, rsp.payload.byteOffset + 1, 4).getUint32(0, true);
+              if (ackOff === off) { acked = true; break; }
+              log(`分片 @0x${off.toString(16)} 收到错位 ACK (0x${ackOff.toString(16)})，第 ${attempt} 次重试...`);
+              continue;
+            }
+            log(`分片 @0x${off.toString(16)} NACK (code=${rsp.payload[1]})，第 ${attempt} 次重试...`);
+          } catch (e) {
+            log(`分片 @0x${off.toString(16)} 超时 (${e.message})，第 ${attempt} 次重试...`);
+          }
+        }
+        if (!acked) throw new Error(`分片 @0x${off.toString(16)} 连续 5 次失败`);
+
+        const pct = Math.round((end * 100) / fwBytes.length);
+        $("progBar").style.width = pct + "%";
+        $("progText").textContent = `传输中：${end} / ${fwBytes.length} B (${pct}%)`;
+      }
+
+      log("3/3 发送 OTA_FINISH，等待 STM32 全片 CRC32 校验...");
+      const rFin = await sendAndWaitOta(CMD_OTA_FINISH, null, 4000);
+      if (rFin.status !== RSP_ACK) throw new Error(`OTA_FINISH 校验失败 (code=${rFin.payload[1]})`);
+
+      const sec = ((performance.now() - tStart) / 1000).toFixed(1);
+      $("progBar").style.width = "100%";
+      $("progText").textContent = `✅ 无线升级成功！耗时 ${sec} 秒，遥控器正在自动重启进入新版 ELRS！`;
+      log(`🎉 无线升级成功（${sec} s），STM32 已自动重启进入新版 ELRS！`);
+    } catch (e) {
+      $("progText").textContent = `❌ 升级失败：${e.message}`;
+      log(`❌ 升级中止: ${e.message}`);
+    } finally {
+      busy = false;
+      setConnState(ws && ws.readyState === WebSocket.OPEN ? "ok" : "", ws && ws.readyState === WebSocket.OPEN ? "已连接" : "未连接");
+    }
+  };
+})();
+</script>
+</body>
+</html>
